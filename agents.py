@@ -35,6 +35,9 @@ architect_llm     = llm.with_structured_output(ArchitectureDoc, method="json_mod
 module_planner_llm = llm.with_structured_output(ModulePlan,   method="json_mode")
 reviewer_llm      = llm.with_structured_output(CodeReview,    method="json_mode")
 
+def invoke_model(model, prompt, **kwargs):
+    messages = prompt.format_messages(**kwargs)
+    return model.invoke(messages)
 # Quality guide 
 
 QUALITY_GUIDE = """
@@ -113,12 +116,17 @@ def planner_node(state: SoftwareState) -> dict:
     )
 
     try:
-        result: ModuleList = (prompt | planner_llm).invoke(
-            {"requirement": state["requirement"]}
+       result: ModuleList = invoke_model(
+            planner_llm,
+            prompt,
+            requirement=state["requirement"]
         )
     except (OutputParserException, Exception) as exc:
         print(f"   ⚠  Planner structured output failed ({exc}); falling back …")
-        raw = llm.invoke(prompt.format(requirement=state["requirement"]))
+        messages = prompt.format_messages(
+            requirement=state["requirement"]
+        )
+        raw = llm.invoke(messages)
         raw_dict = _safe_json(raw.content)
         stories = raw_dict.get("stories") or [f"Implement {state['requirement']}"]
         modules = raw_dict.get("modules") or ["app"]
@@ -162,18 +170,20 @@ def architect_node(state: SoftwareState) -> dict:
     )
 
     try:
-        doc: ArchitectureDoc = (prompt | architect_llm).invoke(
-            {"stories": "\n".join(f"- {s}" for s in state["stories"]),
-             "modules": "\n".join(f"- {m}" for m in state["modules"])}
+        doc: ArchitectureDoc = invoke_model(
+            architect_llm,
+            prompt,
+            stories="\n".join(f"- {s}" for s in state["stories"]),
+            modules="\n".join(f"- {m}" for m in state["modules"])
         )
     except (OutputParserException, Exception) as exc:
         print(f"   ⚠  Architect structured output failed ({exc}); falling back …")
-        raw = llm.invoke(
-            prompt.format(
-                stories="\n".join(f"- {s}" for s in state["stories"]),
-                modules="\n".join(f"- {m}" for m in state["modules"]),
-            )
+        messages = prompt.format_messages(
+            stories="\n".join(f"- {s}" for s in state["stories"]),
+            modules="\n".join(f"- {m}" for m in state["modules"])
         )
+
+        raw = llm.invoke(messages)
         d = _safe_json(raw.content)
         doc = ArchitectureDoc(
             tech_stack=_dict_to_str(d.get("tech_stack", "FastAPI, SQLAlchemy, PostgreSQL")),
@@ -233,8 +243,11 @@ def worker_module_planner(state: WorkerState) -> dict:
     )
 
     try:
-        plan: ModulePlan = (prompt | module_planner_llm).invoke(
-            {"module": module, "architecture": state["architecture"]}
+        plan: ModulePlan = invoke_model(
+            module_planner_llm,
+            prompt,
+            module=module,
+            architecture=state["architecture"]
         )
         plan_text = (
             f"Module: {plan.module_name}\n"
@@ -264,13 +277,14 @@ def worker_coder(state: WorkerState) -> dict:
         "Return ONLY Python source code inside a single markdown code block."
     )
 
-    chain = prompt | llm
-    response = chain.invoke({
-        "module":       module,
-        "plan":         state.get("module_plan", ""),
-        "architecture": state.get("architecture", ""),
-        "quality":      state.get("quality_guide", ""),
-    })
+    response = invoke_model(
+        llm,
+        prompt,
+        module=module,
+        plan=state.get("module_plan", ""),
+        architecture=state.get("architecture", ""),
+        quality=state.get("quality_guide", ""),
+    )
 
     return {"generated_code": {module: response.content}}
 
@@ -294,7 +308,12 @@ def worker_reviewer(state: WorkerState) -> dict:
     )
 
     try:
-        review: CodeReview = (prompt | reviewer_llm).invoke({"module": module, "code": code})
+        review: CodeReview = invoke_model(
+            reviewer_llm,
+            prompt,
+            module=module,
+            code=code
+        )
         score = review.score
 
         # Handle percentage style scores
@@ -338,13 +357,14 @@ def worker_fixer(state: WorkerState) -> dict:
         "Return ONLY the corrected Python code in a markdown code block."
     )
 
-    chain    = prompt | llm
-    response = chain.invoke({
-        "module":  module,
-        "code":    code,
-        "issues":  "\n".join(f"- {i}" for i in issues),
-        "quality": state.get("quality_guide", ""),
-    })
+    response = invoke_model(
+        llm,
+        prompt,
+        module=module,
+        code=code,
+        issues="\n".join(f"- {i}" for i in issues),
+        quality=state.get("quality_guide", ""),
+    )
 
     return {
         "generated_code": {module: response.content},
@@ -367,10 +387,6 @@ def worker_complete(state: WorkerState) -> dict:
     }
 
 
-# ═══════════════════════════════════════════════════════════════
-# MAIN GRAPH — NODE 4  QA
-# ═══════════════════════════════════════════════════════════════
-
 def qa_node(state: SoftwareState) -> dict:
     print("─" * 60)
     print("🧪  QA AGENT: Generating tests for all modules …")
@@ -389,8 +405,12 @@ def qa_node(state: SoftwareState) -> dict:
             "Return ONLY Python test code in a markdown code block."
         )
 
-        chain    = prompt | llm
-        response = chain.invoke({"module": module, "code": code})
+        response = invoke_model(
+            llm,
+            prompt,
+            module=module,
+            code=code,
+        )
         tests[module] = response.content
 
     print(f"   Tests generated for {len(tests)} module(s).")
