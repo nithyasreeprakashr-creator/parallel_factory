@@ -1,16 +1,3 @@
-"""
-main.py — Entry point for the Parallel AI Software Factory.
-
-Usage
------
-    python main.py
-
-Environment variables (optional, set in .env or shell):
-    OLLAMA_BASE_URL   — Ollama server URL          (default: https://ollama.com)
-    OLLAMA_MODEL      — Model name                 (default: minimax-m2.1:cloud)
-    OUTPUT_DIR        — Where to write output files (default: outputs/)
-"""
-
 from __future__ import annotations
 
 import sys
@@ -23,14 +10,13 @@ from graph import app
 from state import SoftwareState
 
 
-# ─────────────────────────────────────────────
 # Initial state
-# ─────────────────────────────────────────────
 
 REQUIREMENT = (
-    "Build an Inventory Management System with Authentication and User Management. "
-    "Include role-based access control (admin / staff), JWT authentication, "
-    "a product catalogue, stock tracking, and audit logging."
+    "Build a Hospital Management System with Authentication and User Management. "
+    "Include role-based access control (admin, doctor, receptionist), "
+    "patient registration, appointment scheduling, medical records management, "
+    "prescription tracking, and billing management."
 )
 
 initial_state: SoftwareState = {
@@ -44,9 +30,7 @@ initial_state: SoftwareState = {
     "delivery_package":  None,
 }
 
-# ─────────────────────────────────────────────
 # Run
-# ─────────────────────────────────────────────
 
 if __name__ == "__main__":
     print()
@@ -70,7 +54,7 @@ if __name__ == "__main__":
 
     elapsed = time.time() - t0
 
-    # ─── Summary ──────────────────────────────────────────────────
+    # Summary
     print()
     print("═" * 60)
     print("🎉  WORKFLOW COMPLETE")

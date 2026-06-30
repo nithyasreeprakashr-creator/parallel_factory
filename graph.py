@@ -1,27 +1,3 @@
-"""
-graph.py — Graph construction.
-
-Two graphs are built here:
-
-1. worker_graph  — A compiled subgraph run once per module.
-   Nodes: module_planner → module_coder → reviewer ↔ fixer → complete
-   State: WorkerState  (private, no shared variables)
-
-2. main_graph  — The outer orchestration graph.
-   Nodes: planner → architect → dispatcher (fan-out) → [workers…] → qa → delivery
-   The dispatcher uses LangGraph's Send API to launch all workers in parallel.
-
-Fan-out pattern
----------------
-  dispatcher_node returns a list[Send] — one Send per module.
-  Each Send targets "worker_entry" (the compiled worker subgraph wrapped as a node)
-  and carries that module's fully initialised WorkerState as payload.
-  LangGraph executes all Sends concurrently.
-  When each worker finishes, its WorkerState fields
-  (completed_modules, generated_code, tests) are merged back into
-  SoftwareState using the reducer functions defined in state.py.
-"""
-
 from __future__ import annotations
 
 from typing import Literal
@@ -45,9 +21,7 @@ from agents import (
 from state import SoftwareState, WorkerState
 
 
-# ═══════════════════════════════════════════════════════════════
 # WORKER SUBGRAPH
-# ═══════════════════════════════════════════════════════════════
 
 def _route_after_review(state: WorkerState) -> Literal["worker_fixer", "worker_complete"]:
     """Route inside the worker review loop."""
@@ -57,14 +31,20 @@ def _route_after_review(state: WorkerState) -> Literal["worker_fixer", "worker_c
     threshold = 8
 
     if score >= threshold:
-        print(f"      ✓  Score {score}/{threshold} — PASS")
+        print(
+            f"      ✓  Score {score}/10 — PASS"
+            f"(Threshold={threshold}) PASS"
+        )
         return "worker_complete"
 
     if attempts >= max_att:
         print(f"      ⚠  Max fix attempts ({attempts}/{max_att}) reached — force-complete")
         return "worker_complete"
 
-    print(f"      ✗  Score {score}/{threshold}, attempt {attempts}/{max_att} — RETRY")
+    print(
+        f"      ✗ Score {score}/10, "
+        f"attempt {attempts}/{max_att} — RETRY"
+    )
     return "worker_fixer"
 
 
@@ -94,10 +74,26 @@ worker_builder.add_edge("worker_complete", END)
 
 worker_graph = worker_builder.compile()
 
+def worker_entry_node(state):
+    result = worker_graph.invoke(state)
 
-# ═══════════════════════════════════════════════════════════════
+    return {
+        "completed_modules": result.get(
+            "completed_modules",
+            []
+        ),
+        "generated_code": result.get(
+            "generated_code",
+            {}
+        ),
+        "tests": result.get(
+            "tests",
+            {}
+        ),
+    }
+
+
 # MAIN GRAPH — dispatcher (fan-out node)
-# ═══════════════════════════════════════════════════════════════
 
 def dispatcher_node(state: SoftwareState) -> list[Send]:
     """
@@ -116,44 +112,43 @@ def dispatcher_node(state: SoftwareState) -> list[Send]:
     ]
 
 
-# ═══════════════════════════════════════════════════════════════
 # MAIN GRAPH construction
-# ═══════════════════════════════════════════════════════════════
 
 main_builder = StateGraph(SoftwareState)
 
-# ── Register nodes ──────────────────────────────────────────────
+#  Register nodes 
 main_builder.add_node("planner",      planner_node)
 main_builder.add_node("architect",    architect_node)
-# dispatcher is used as a conditional-edge source, not a regular node,
-# but we still register a no-op node so the graph validates correctly.
-# The real fan-out happens via add_conditional_edges below.
-main_builder.add_node("dispatcher",   lambda s: {})   # pass-through
-main_builder.add_node("worker_entry", worker_graph)   # compiled subgraph
+
+main_builder.add_node("dispatcher",   lambda s: {}) # pass-through
+
+main_builder.add_node(
+    "worker_entry",
+    worker_entry_node
+)   # compiled subgraph
+
 main_builder.add_node("qa",           qa_node)
 main_builder.add_node("delivery",     delivery_node)
 
-# ── Linear backbone ──────────────────────────────────────────────
+# Linear backbone 
 main_builder.set_entry_point("planner")
 main_builder.add_edge("planner",   "architect")
 main_builder.add_edge("architect", "dispatcher")
 
-# ── Fan-out: dispatcher → parallel workers ───────────────────────
-# add_conditional_edges with a function that returns list[Send]
-# triggers LangGraph's parallel Send execution.
+# Fan-out: dispatcher → parallel workers 
 main_builder.add_conditional_edges(
     "dispatcher",
-    dispatcher_node,          # returns list[Send("worker_entry", payload)]
-    ["worker_entry"],         # all possible destination node names
+    dispatcher_node,          
+    ["worker_entry"],         
 )
 
-# ── Fan-in: after ALL workers complete → qa ──────────────────────
+# Fan-in: after ALL workers complete → qa 
 main_builder.add_edge("worker_entry", "qa")
 
-# ── Final linear tail ────────────────────────────────────────────
+# Final linear tail
 main_builder.add_edge("qa",       "delivery")
 main_builder.add_edge("delivery", END)
 
-# ── Compile with checkpointing ───────────────────────────────────
+#  Compile with checkpointing
 memory   = MemorySaver()
 app = main_builder.compile(checkpointer=memory)

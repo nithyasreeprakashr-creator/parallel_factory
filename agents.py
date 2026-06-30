@@ -1,23 +1,3 @@
-"""
-agents.py — All LangGraph node functions.
-
-Structure
----------
-Main graph nodes (operate on SoftwareState):
-  planner_node      — breaks requirement into stories + modules
-  architect_node    — designs the full system architecture
-  dispatcher_node   — fans out one Send() per module (triggers parallelism)
-  qa_node           — aggregates all completed code and writes tests
-  delivery_node     — compiles final delivery_package.md
-
-Worker subgraph nodes (operate on WorkerState, fully isolated):
-  worker_module_planner  — plans files/routes for one module
-  worker_coder           — generates source code for one module
-  worker_reviewer        — scores the generated code 1–10
-  worker_fixer           — applies review feedback and rewrites code
-  worker_complete        — finalises the worker, writes back to SoftwareState
-"""
-
 from __future__ import annotations
 
 import json
@@ -39,12 +19,14 @@ from state import (
 
 load_dotenv()
 
-# ─────────────────────────────────────────────
 # LLM setup
-# ─────────────────────────────────────────────
 
-BASE_URL   = os.getenv("OLLAMA_BASE_URL", "https://ollama.com")
-MODEL_NAME = os.getenv("OLLAMA_MODEL",    "minimax-m2.1:cloud")
+BASE_URL = os.getenv("OLLAMA_BASE_URL", "https://ollama.com")
+MODEL_NAME = os.getenv("OLLAMA_MODEL", "minimax-m2.1:cloud")
+
+print("BASE_URL =", os.getenv("OLLAMA_BASE_URL"))
+print("MODEL =", os.getenv("OLLAMA_MODEL"))
+print("API KEY EXISTS =", bool(os.getenv("OLLAMA_API_KEY")))
 
 llm = ChatOllama(base_url=BASE_URL, model=MODEL_NAME, temperature=0)
 
@@ -53,9 +35,7 @@ architect_llm     = llm.with_structured_output(ArchitectureDoc, method="json_mod
 module_planner_llm = llm.with_structured_output(ModulePlan,   method="json_mode")
 reviewer_llm      = llm.with_structured_output(CodeReview,    method="json_mode")
 
-# ─────────────────────────────────────────────
-# Quality guide (injected into every worker)
-# ─────────────────────────────────────────────
+# Quality guide 
 
 QUALITY_GUIDE = """
 ## Quality Requirements
@@ -91,9 +71,7 @@ QUALITY_GUIDE = """
 """.strip()
 
 
-# ─────────────────────────────────────────────
 # Utility helpers
-# ─────────────────────────────────────────────
 
 def _dict_to_str(val) -> str:
     if isinstance(val, str):
@@ -119,9 +97,7 @@ def _safe_json(text: str) -> dict:
         return {}
 
 
-# ═══════════════════════════════════════════════════════════════
 # MAIN GRAPH — NODE 1  PLANNER
-# ═══════════════════════════════════════════════════════════════
 
 def planner_node(state: SoftwareState) -> dict:
     print("─" * 60)
@@ -166,9 +142,7 @@ def planner_node(state: SoftwareState) -> dict:
     }
 
 
-# ═══════════════════════════════════════════════════════════════
 # MAIN GRAPH — NODE 2  ARCHITECT
-# ═══════════════════════════════════════════════════════════════
 
 def architect_node(state: SoftwareState) -> dict:
     print("─" * 60)
@@ -221,15 +195,7 @@ def architect_node(state: SoftwareState) -> dict:
     return {"architecture": arch_text}
 
 
-# ═══════════════════════════════════════════════════════════════
 # MAIN GRAPH — NODE 3  DISPATCHER  (fans-out parallel workers)
-# ═══════════════════════════════════════════════════════════════
-# NOTE: dispatcher_node is NOT a regular node that returns a dict.
-# It returns a list of Send objects.  The graph wires it as a
-# conditional-edge source so LangGraph handles the fan-out.
-# The actual function is defined in graph.py alongside the graph
-# construction because it must import Send from langgraph.types.
-# We define a thin helper here that builds the worker payload.
 
 def _build_worker_payload(state: SoftwareState, module_name: str) -> WorkerState:
     """Construct the initial WorkerState for one parallel worker."""
@@ -250,9 +216,7 @@ def _build_worker_payload(state: SoftwareState, module_name: str) -> WorkerState
     )
 
 
-# ═══════════════════════════════════════════════════════════════
 # WORKER SUBGRAPH — NODE A  MODULE PLANNER
-# ═══════════════════════════════════════════════════════════════
 
 def worker_module_planner(state: WorkerState) -> dict:
     module = state["module_name"]
@@ -285,9 +249,7 @@ def worker_module_planner(state: WorkerState) -> dict:
     return {"module_plan": plan_text}
 
 
-# ═══════════════════════════════════════════════════════════════
 # WORKER SUBGRAPH — NODE B  MODULE CODER
-# ═══════════════════════════════════════════════════════════════
 
 def worker_coder(state: WorkerState) -> dict:
     module = state["module_name"]
@@ -313,9 +275,7 @@ def worker_coder(state: WorkerState) -> dict:
     return {"generated_code": {module: response.content}}
 
 
-# ═══════════════════════════════════════════════════════════════
 # WORKER SUBGRAPH — NODE C  REVIEWER
-# ═══════════════════════════════════════════════════════════════
 
 def worker_reviewer(state: WorkerState) -> dict:
     module = state["module_name"]
@@ -335,10 +295,24 @@ def worker_reviewer(state: WorkerState) -> dict:
 
     try:
         review: CodeReview = (prompt | reviewer_llm).invoke({"module": module, "code": code})
+        score = review.score
+
+        # Handle percentage style scores
+        if score > 10:
+            score = round(score / 10)
+
+        # Final safety
+        score = max(1, min(score, 10))
+
+        review.score = score
     except (OutputParserException, Exception) as exc:
         print(f"      ⚠  [{module}] Reviewer failed ({exc}); defaulting score=5.")
         review = CodeReview(score=5, issues=[str(exc)], logic_correctness="unknown", security_check="unknown")
 
+    review.score = max(
+        1,
+        min(review.score, 10)
+    )
     print(f"      Score: {review.score}/10 | Issues: {len(review.issues)}")
     for iss in review.issues[:3]:
         print(f"        • {iss}")
@@ -346,9 +320,7 @@ def worker_reviewer(state: WorkerState) -> dict:
     return {"review_score": review.score, "review_issues": review.issues}
 
 
-# ═══════════════════════════════════════════════════════════════
 # WORKER SUBGRAPH — NODE D  FIXER
-# ═══════════════════════════════════════════════════════════════
 
 def worker_fixer(state: WorkerState) -> dict:
     module   = state["module_name"]
@@ -380,9 +352,7 @@ def worker_fixer(state: WorkerState) -> dict:
     }
 
 
-# ═══════════════════════════════════════════════════════════════
 # WORKER SUBGRAPH — NODE E  COMPLETE MODULE
-# ═══════════════════════════════════════════════════════════════
 
 def worker_complete(state: WorkerState) -> dict:
     module = state["module_name"]
@@ -427,9 +397,7 @@ def qa_node(state: SoftwareState) -> dict:
     return {"tests": tests}
 
 
-# ═══════════════════════════════════════════════════════════════
 # MAIN GRAPH — NODE 5  DELIVERY
-# ═══════════════════════════════════════════════════════════════
 
 def delivery_node(state: SoftwareState) -> dict:
     print("─" * 60)

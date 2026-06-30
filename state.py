@@ -1,14 +1,3 @@
-"""
-state.py — Shared graph state and Pydantic structured-output models.
-
-Key design decisions for parallel execution:
-  - generated_code and tests use operator.or_ reducers so parallel workers
-    can each write their own module key without clobbering each other.
-  - completed_modules uses a list-append reducer for the same reason.
-  - There is NO current_module / review_score / fix_attempts in the top-level
-    state — those live exclusively inside each worker's private WorkerState.
-"""
-
 from __future__ import annotations
 
 import operator
@@ -17,9 +6,7 @@ from typing import Annotated, Dict, List, Optional, TypedDict
 from pydantic import BaseModel, Field
 
 
-# ─────────────────────────────────────────────
 # Pydantic models (structured LLM output)
-# ─────────────────────────────────────────────
 
 class ModuleList(BaseModel):
     stories: List[str] = Field(description="User stories derived from requirements")
@@ -54,9 +41,7 @@ class CodeReview(BaseModel):
     security_check: str = Field(description="Brief security analysis")
 
 
-# ─────────────────────────────────────────────
 # Reducer helpers
-# ─────────────────────────────────────────────
 
 def _merge_dicts(a: Dict[str, str], b: Dict[str, str]) -> Dict[str, str]:
     """Merge two dicts; b wins on key collision (latest write)."""
@@ -69,36 +54,27 @@ def _append_list(a: List[str], b: List[str]) -> List[str]:
     return a + [x for x in b if x not in seen]
 
 
-# ─────────────────────────────────────────────
 # Top-level graph state  (shared across all nodes)
-# ─────────────────────────────────────────────
 
 class SoftwareState(TypedDict):
-    # ── Input ──────────────────────────────────
+    # Input
     requirement: str
 
-    # ── Planning artifacts ─────────────────────
+    # Planning artifacts
     stories: List[str]
     architecture: Optional[str]
     modules: List[str]
 
-    # ── Parallel worker tracking ───────────────
-    # Each completed worker appends its module name here.
+    # Parallel worker tracking
     completed_modules: Annotated[List[str], _append_list]
 
-    # ── Code artifacts (merged from all workers) ──
-    # operator.or_ merges dicts: {module: code_string}
+    # Code artifacts (merged from all workers)
     generated_code: Annotated[Dict[str, str], operator.or_]
     tests: Annotated[Dict[str, str], operator.or_]
 
-    # ── Final output ───────────────────────────
+    # Final output 
     delivery_package: Optional[str]
 
-
-# ─────────────────────────────────────────────
-# Per-worker private state  (NOT part of main graph state)
-# Each parallel worker gets its own isolated copy.
-# ─────────────────────────────────────────────
 
 class WorkerState(TypedDict):
     # Inherited from the dispatcher Send payload
@@ -110,8 +86,8 @@ class WorkerState(TypedDict):
 
     # Worker-local working data
     module_plan: Optional[str]
-    generated_code: Dict[str, str]   # {module_name: code}
-    tests: Dict[str, str]            # {module_name: test_code}
+    generated_code: Dict[str, str]   
+    tests: Dict[str, str]               
 
     # Review loop (fully local — no race conditions)
     review_score: Optional[int]
