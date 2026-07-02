@@ -1,4 +1,5 @@
 from __future__ import annotations
+from langgraph.types import interrupt
 
 import json
 import os
@@ -84,7 +85,6 @@ def _dict_to_str(val) -> str:
     if isinstance(val, dict):
         return "\n".join(f"{k}: {_dict_to_str(v)}" for k, v in val.items())
     return str(val)
-
 
 def _safe_json(text: str) -> dict:
     """Strip markdown fences and parse JSON; return {} on failure."""
@@ -222,6 +222,11 @@ def _build_worker_payload(state: SoftwareState, module_name: str) -> WorkerState
         review_issues=[],
         fix_attempts=0,
         max_fix_attempts=3,
+        human_approved=False,
+        human_feedback=state.get(
+            "human_feedback",
+            ""
+        ),
         completed_modules=[],
     )
 
@@ -269,13 +274,21 @@ def worker_coder(state: WorkerState) -> dict:
     print(f"   💻 [{module}] Coder generating code …")
 
     prompt = ChatPromptTemplate.from_template(
-        "You are a senior Python backend engineer.\n"
-        "Generate production-ready FastAPI code for the '{module}' module.\n\n"
-        "Module plan:\n{plan}\n\n"
-        "Overall architecture:\n{architecture}\n\n"
-        "Quality requirements (follow EVERY rule):\n{quality}\n\n"
-        "Return ONLY Python source code inside a single markdown code block."
-    )
+    "You are a senior Python backend engineer.\n"
+    "Generate production-ready FastAPI code for the '{module}' module.\n\n"
+
+    "Module plan:\n{plan}\n\n"
+
+    "Overall architecture:\n{architecture}\n\n"
+
+    "Human Feedback (if available):\n{feedback}\n\n"
+
+    "Quality requirements (follow EVERY rule):\n{quality}\n\n"
+
+    "If human feedback is provided, you MUST improve the code based on that feedback.\n\n"
+
+    "Return ONLY Python source code inside a single markdown code block."
+)
 
     response = invoke_model(
         llm,
@@ -283,6 +296,7 @@ def worker_coder(state: WorkerState) -> dict:
         module=module,
         plan=state.get("module_plan", ""),
         architecture=state.get("architecture", ""),
+        feedback=state.get("human_feedback", ""),
         quality=state.get("quality_guide", ""),
     )
 
@@ -338,7 +352,31 @@ def worker_reviewer(state: WorkerState) -> dict:
 
     return {"review_score": review.score, "review_issues": review.issues}
 
+def human_review_node(state: SoftwareState):
 
+    print("\n" + "=" * 60)
+    print("👤 HUMAN IN THE LOOP")
+    print("=" * 60)
+
+    print("\n📦 Completed Modules:")
+    for module in state.get("completed_modules", []):
+        print(f"✔ {module}")
+
+    print("\n📄 Generated Modules:")
+    for module in state.get("generated_code", {}).keys():
+        print(f"✔ {module}")
+
+    choice = input("\nApprove Project? (yes/no): ").strip().lower()
+
+    feedback = ""
+
+    if choice == "no":
+        feedback = input("Enter feedback: ")
+
+    return {
+        "human_approved": choice == "yes",
+        "human_feedback": feedback,
+    }
 # WORKER SUBGRAPH — NODE D  FIXER
 
 def worker_fixer(state: WorkerState) -> dict:
@@ -353,7 +391,9 @@ def worker_fixer(state: WorkerState) -> dict:
         "Module: {module}\n\n"
         "Current code:\n{code}\n\n"
         "Issues:\n{issues}\n\n"
+        "Human Feedback:\n{feedback}\n\n"
         "Quality requirements:\n{quality}\n\n"
+        "If human feedback is provided, you MUST improve the code based on that feedback.\n\n"
         "Return ONLY the corrected Python code in a markdown code block."
     )
 
@@ -363,6 +403,7 @@ def worker_fixer(state: WorkerState) -> dict:
         module=module,
         code=code,
         issues="\n".join(f"- {i}" for i in issues),
+        feedback=state.get("human_feedback", ""),
         quality=state.get("quality_guide", ""),
     )
 
@@ -416,6 +457,41 @@ def qa_node(state: SoftwareState) -> dict:
     print(f"   Tests generated for {len(tests)} module(s).")
     return {"tests": tests}
 
+def human_review_node(state: SoftwareState):
+
+    print("\n" + "=" * 60)
+    print("👤 HUMAN IN THE LOOP")
+    print("=" * 60)
+
+    print("\n📦 Completed Modules:")
+    for module in state.get("completed_modules", []):
+        print(f"✔ {module}")
+
+    print("\n📄 Generated Modules:")
+    for module in state.get("generated_code", {}).keys():
+        print(f"✔ {module}")
+
+    choice = input("\nApprove Project? (yes/no): ").strip().lower()
+
+    feedback = ""
+
+    if choice == "no":
+        feedback = input("Enter feedback: ")
+
+        # Clear previous outputs before regeneration
+        return {
+            "human_approved": False,
+            "human_feedback": feedback,
+
+            "completed_modules": [],
+            "generated_code": {},
+            "tests": {},
+        }
+
+    return {
+        "human_approved": True,
+        "human_feedback": "",
+    }
 
 # MAIN GRAPH — NODE 5  DELIVERY
 
