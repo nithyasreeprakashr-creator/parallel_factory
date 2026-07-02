@@ -8,6 +8,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 from graph import app
 from state import SoftwareState
+from langgraph.types import Command
 
 
 # Initial state
@@ -20,14 +21,21 @@ REQUIREMENT = (
 )
 
 initial_state: SoftwareState = {
-    "requirement":       REQUIREMENT,
-    "stories":           [],
-    "architecture":      None,
-    "modules":           [],
+    "requirement": REQUIREMENT,
+
+    "stories": [],
+    "architecture": None,
+    "modules": [],
+
     "completed_modules": [],
-    "generated_code":    {},
-    "tests":             {},
-    "delivery_package":  None,
+
+    "generated_code": {},
+    "tests": {},
+
+    "human_approved": False,
+    "human_feedback": "",
+
+    "delivery_package": None,
 }
 
 # Run
@@ -47,7 +55,44 @@ if __name__ == "__main__":
     t0 = time.time()
 
     try:
+        # Start the workflow
         result = app.invoke(initial_state, config=config)
+
+        # Human-in-the-Loop
+        while "__interrupt__" in result:
+
+            interrupt_data = result["__interrupt__"][0].value
+
+            print("\n" + "=" * 60)
+            print(" HUMAN REVIEW REQUIRED ")
+            print("=" * 60)
+
+            print(f"Module : {interrupt_data['module']}")
+            print(f"Score  : {interrupt_data['review_score']}/10")
+
+            print("\nReviewer Issues:")
+            for issue in interrupt_data["review_issues"]:
+                print(f"- {issue}")
+
+            print("\nGenerated Code:\n")
+            print(interrupt_data["generated_code"])
+
+            choice = input("\nApprove? (yes/no): ").strip().lower()
+
+            feedback = ""
+
+            if choice == "no":
+                feedback = input("Enter feedback: ")
+
+            result = app.invoke(
+                Command(
+                    resume={
+                        "approved": choice == "yes",
+                        "feedback": feedback,
+                    }
+                ),
+                config=config,
+            )
     except Exception as exc:
         print(f"\n❌  Fatal error: {exc}")
         raise
