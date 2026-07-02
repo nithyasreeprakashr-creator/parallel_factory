@@ -72,6 +72,8 @@ class SoftwareState(TypedDict):
     generated_code: Annotated[Dict[str, str], operator.or_]
     tests: Annotated[Dict[str, str], operator.or_]
 
+    human_approved: bool
+    human_feedback: str
     # Final output 
     delivery_package: Optional[str]
 
@@ -94,6 +96,13 @@ class WorkerState(TypedDict):
     review_issues: List[str]
     fix_attempts: int
     max_fix_attempts: int
+
+      # -------------------------
+    # Human In The Loop
+    # -------------------------
+
+    human_approved: bool
+    human_feedback: str
 
     # Worker completion signal — merged back into SoftwareState
     completed_modules: List[str]
