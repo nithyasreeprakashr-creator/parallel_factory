@@ -17,6 +17,7 @@ from agents import (
     worker_fixer,
     worker_module_planner,
     worker_reviewer,
+    human_review_node,
 )
 from state import SoftwareState, WorkerState
 
@@ -24,51 +25,44 @@ from state import SoftwareState, WorkerState
 # WORKER SUBGRAPH
 
 def _route_after_review(state: WorkerState) -> Literal["worker_fixer", "worker_complete"]:
-    """Route inside the worker review loop."""
-    score    = state.get("review_score", 0) or 0
+
+    score = state.get("review_score", 0) or 0
     attempts = state.get("fix_attempts", 0)
-    max_att  = state.get("max_fix_attempts", 3)
+    max_att = state.get("max_fix_attempts", 3)
     threshold = 8
 
     if score >= threshold:
-        print(
-            f"      ✓  Score {score}/10 — PASS"
-            f"(Threshold={threshold}) PASS"
-        )
+        print(f"      ✓ Score {score}/10 PASS")
         return "worker_complete"
 
     if attempts >= max_att:
-        print(f"      ⚠  Max fix attempts ({attempts}/{max_att}) reached — force-complete")
+        print(f"      ⚠ Max retry reached")
         return "worker_complete"
 
-    print(
-        f"      ✗ Score {score}/10, "
-        f"attempt {attempts}/{max_att} — RETRY"
-    )
+    print(f"      ✗ Score {score}/10 RETRY")
     return "worker_fixer"
 
 
 worker_builder = StateGraph(WorkerState)
 
 worker_builder.add_node("worker_module_planner", worker_module_planner)
-worker_builder.add_node("worker_coder",          worker_coder)
-worker_builder.add_node("worker_reviewer",       worker_reviewer)
-worker_builder.add_node("worker_fixer",          worker_fixer)
-worker_builder.add_node("worker_complete",       worker_complete)
+worker_builder.add_node("worker_coder", worker_coder)
+worker_builder.add_node("worker_reviewer", worker_reviewer)
+worker_builder.add_node("worker_fixer", worker_fixer)
+worker_builder.add_node("worker_complete", worker_complete)
 
 worker_builder.set_entry_point("worker_module_planner")
 worker_builder.add_edge("worker_module_planner", "worker_coder")
-worker_builder.add_edge("worker_coder",          "worker_reviewer")
+worker_builder.add_edge("worker_coder","worker_reviewer")
 
 worker_builder.add_conditional_edges(
     "worker_reviewer",
     _route_after_review,
     {
-        "worker_fixer":    "worker_fixer",
+        "worker_fixer": "worker_fixer",
         "worker_complete": "worker_complete",
     },
 )
-
 worker_builder.add_edge("worker_fixer",    "worker_reviewer")   # loop back
 worker_builder.add_edge("worker_complete", END)
 
@@ -127,6 +121,7 @@ main_builder.add_node(
     worker_entry_node
 )   # compiled subgraph
 
+main_builder.add_node("human_review",human_review_node)
 main_builder.add_node("qa",           qa_node)
 main_builder.add_node("delivery",     delivery_node)
 
@@ -134,20 +129,46 @@ main_builder.add_node("delivery",     delivery_node)
 main_builder.set_entry_point("planner")
 main_builder.add_edge("planner",   "architect")
 main_builder.add_edge("architect", "dispatcher")
-
-# Fan-out: dispatcher → parallel workers 
+# Fan-out: dispatcher → parallel workers
 main_builder.add_conditional_edges(
     "dispatcher",
-    dispatcher_node,          
-    ["worker_entry"],         
+    dispatcher_node,
+    ["worker_entry"],
 )
 
-# Fan-in: after ALL workers complete → qa 
-main_builder.add_edge("worker_entry", "qa")
 
-# Final linear tail
-main_builder.add_edge("qa",       "delivery")
-main_builder.add_edge("delivery", END)
+# Route after Human Approval
+def route_after_human(state: SoftwareState) -> Literal["qa", "dispatcher"]:
+
+    if state["human_approved"]:
+        print("\n✅ Human Approved. Proceeding to QA...\n")
+        return "qa"
+
+    print("\n🔄 Human requested regeneration...\n")
+    return "dispatcher"
+
+
+# Fan-in: after ALL workers complete → qa 
+main_builder.add_edge("worker_entry","human_review")
+
+main_builder.add_conditional_edges(
+    "human_review",
+    route_after_human,
+    {
+        "qa": "qa",
+        "dispatcher": "dispatcher",
+    },
+)
+
+main_builder.add_edge(
+    "qa",
+    "delivery"
+)
+
+main_builder.add_edge(
+    "delivery",
+    END
+)
 
 #  Compile with checkpointing
 memory   = MemorySaver()
